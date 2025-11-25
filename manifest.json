@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "ChatGPT Real-Time Capture",
+  "version": "1.0",
+  "description": "Captures latest ChatGPT messages in real-time to Google Docs",
+  
+  "permissions": [
+    "activeTab",
+    "storage",
+    "scripting",
+    "identity",
+    "notifications"
+  ],
+  
+  "host_permissions": [
+    "https://chat.openai.com/*",
+    "https://chatgpt.com/*",
+    "https://*.chatgpt.com/*",
+    "https://docs.googleapis.com/*"
+  ],
+  
+  "oauth2": {
+    "client_id": "622966157776-p04h0dsjf2j4pr2hfsehure6hvq097ch.apps.googleusercontent.com",
+    "scopes": [
+      "https://www.googleapis.com/auth/documents"
+    ]
+  },
+  
+  "background": {
+    "service_worker": "background.js"
+  },
+  
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chat.openai.com/*",
+        "https://chatgpt.com/*",
+        "https://*.chatgpt.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ChatGPT Capture"
+  }
+}

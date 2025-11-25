@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <style>
+        body {
+            width: 400px;
+            padding: 20px;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            font-size: 14px;
+        }
+        .container {
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+        }
+        .header {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 5px;
+        }
+        .header h1 {
+            margin: 0;
+            font-size: 18px;
+            color: #333;
+            font-weight: 600;
+        }
+        .toggle-container {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 12px;
+            background: #f8f9fa;
+            border-radius: 8px;
+            border: 1px solid #e9ecef;
+        }
+        .toggle-label {
+            font-weight: 500;
+            color: #333;
+        }
+        .switch {
+            position: relative;
+            display: inline-block;
+            width: 50px;
+            height: 24px;
+        }
+        .switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+        .slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: #ccc;
+            transition: .4s;
+            border-radius: 24px;
+        }
+        .slider:before {
+            position: absolute;
+            content: "";
+            height: 16px;
+            width: 16px;
+            left: 4px;
+            bottom: 4px;
+            background-color: white;
+            transition: .4s;
+            border-radius: 50%;
+        }
+        input:checked + .slider {
+            background-color: #10a37f;
+        }
+        input:checked + .slider:before {
+            transform: translateX(26px);
+        }
+        .input-group {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .input-group label {
+            font-weight: 500;
+            color: #333;
+            font-size: 13px;
+        }
+        .input-group input {
+            padding: 10px 12px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            font-size: 14px;
+            transition: border-color 0.2s;
+        }
+        .input-group input:focus {
+            outline: none;
+            border-color: #10a37f;
+            box-shadow: 0 0 0 2px rgba(16, 163, 127, 0.1);
+        }
+        .status {
+            padding: 10px 12px;
+            border-radius: 6px;
+            font-size: 12px;
+            text-align: center;
+            font-weight: 500;
+        }
+        .status.connected {
+            background: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+        .status.disconnected {
+            background: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+        .status.error {
+            background: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+        .status.loading {
+            background: #d1ecf1;
+            color: #0c5460;
+            border: 1px solid #bee5eb;
+        }
+        .button {
+            padding: 12px;
+            background: #10a37f;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 500;
+            transition: background-color 0.2s;
+        }
+        .button:hover {
+            background: #0d8c6c;
+        }
+        .button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        .button.secondary {
+            background: #6c757d;
+        }
+        .button.secondary:hover {
+            background: #5a6268;
+        }
+        .button.danger {
+            background: #dc3545;
+        }
+        .button.danger:hover {
+            background: #c82333;
+        }
+        .stats {
+            font-size: 12px;
+            color: #666;
+            padding: 10px;
+            background: #f8f9fa;
+            border-radius: 6px;
+            border: 1px solid #e9ecef;
+        }
+        .stats div {
+            margin-bottom: 4px;
+        }
+        .stats .preview {
+            font-style: italic;
+            margin-top: 6px;
+            display: none;
+        }
+        .button-group {
+            display: flex;
+            gap: 8px;
+        }
+        .button-group .button {
+            flex: 1;
+        }
+        .info-text {
+            font-size: 11px;
+            color: #6c757d;
+            margin-top: 4px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>ChatGPT Capture</h1>
+        </div>
+        
+        <div class="toggle-container">
+            <span class="toggle-label">Google Docs Integration</span>
+            <label class="switch">
+                <input type="checkbox" id="docsToggle">
+                <span class="slider"></span>
+            </label>
+        </div>
+        
+        <div class="input-group">
+            <label for="docId">Google Docs Document ID:</label>
+            <input type="text" id="docId" placeholder="Paste your Google Docs document ID">
+            <div class="info-text">Get this from your Google Docs URL: docs.google.com/document/d/DOCUMENT_ID/edit</div>
+        </div>
+        
+        <div id="status" class="status disconnected">
+            Enter Document ID and enable Google Docs
+        </div>
+        
+        <button id="saveBtn" class="button">Save Settings</button>
+        
+        <div class="stats">
+            <div>Messages captured: <span id="messageCount">0</span></div>
+            <div>Last captured: <span id="lastCapture">Never</span></div>
+            <div id="lastMessagePreview" class="preview"></div>
+        </div>
+        
+        <div class="button-group">
+            <button id="viewMessages" class="button secondary">View Messages</button>
+            <button id="clearMessages" class="button danger">Clear All</button>
+        </div>
+    </div>
+    
+    <script src="popup.js"></script>
+</body>
+</html>
