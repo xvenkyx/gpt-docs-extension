@@ -15,11 +15,17 @@ const state = {
   isCurrentlyStreaming: false,
   streamingCheckInterval: null,
   consecutiveUnchangedCount: 0,
-  MAX_UNCHANGED_CHECKS: 3, // If message doesn't change for 3 consecutive checks, consider it complete
+  MAX_UNCHANGED_CHECKS: 3,
   lastMessageLength: 0,
   currentStreamingMessageId: null,
-  captureCooldown: 500, // Reduced for better streaming detection
+  captureCooldown: 500,
+  currentConversationId: generateConversationId(),
 };
+
+// Generate a unique ID for each conversation
+function generateConversationId() {
+  return "conv-" + Date.now() + "-" + Math.random().toString(36).substr(2, 9);
+}
 
 // Detect URL changes (new conversation)
 function checkForUrlChange() {
@@ -32,24 +38,33 @@ function checkForUrlChange() {
     state.consecutiveUnchangedCount = 0;
     state.isCurrentlyStreaming = false;
     state.currentStreamingMessageId = null;
+    state.currentConversationId = generateConversationId();
   }
 }
 
-// Enhanced message sending with streaming detection
+// Enhanced message sending with rich text support
 function safeSendToBackground(messageData, isStreamingUpdate = false) {
   if (!state.isExtensionActive) return;
 
   try {
-    // Add streaming metadata
     messageData.isStreamingUpdate = isStreamingUpdate;
     messageData.isFinal = !isStreamingUpdate;
+    messageData.conversationId = state.currentConversationId;
+
+    // CRITICAL CHANGE: Only replace content for FINAL complete messages
+    messageData.shouldReplaceAllContent =
+      !isStreamingUpdate && isMessageComplete(messageData.content);
 
     chrome.runtime.sendMessage(messageData, (response) => {
       if (chrome.runtime.lastError) {
         console.log("⚠️ Extension not available, will retry...");
         state.isExtensionActive = false;
       } else {
-        console.log(`✅ ChatGPT response ${isStreamingUpdate ? 'updated' : 'captured'} and delivered`);
+        console.log(
+          `✅ ChatGPT response ${
+            isStreamingUpdate ? "updated" : "captured"
+          } and delivered`
+        );
       }
     });
   } catch (error) {
@@ -58,14 +73,13 @@ function safeSendToBackground(messageData, isStreamingUpdate = false) {
   }
 }
 
-// Smart message capture with streaming detection
+// Smart message capture with rich text extraction
 function smartCaptureMessage() {
   if (!state.isExtensionActive) {
     checkExtensionStatus();
     return;
   }
 
-  // Check for URL changes (new conversation)
   checkForUrlChange();
 
   try {
@@ -73,178 +87,105 @@ function smartCaptureMessage() {
       '[data-message-author-role="assistant"]'
     );
 
-    console.log(
-      `🔍 Found ${assistantMessages.length} assistant messages on page`
-    );
-
     if (assistantMessages.length > 0) {
-      const lastMessageElement = assistantMessages[assistantMessages.length - 1];
-      const messageText = extractMessageText(lastMessageElement);
+      const lastMessageElement =
+        assistantMessages[assistantMessages.length - 1];
+      const { text: messageText, html: messageHtml } =
+        extractRichMessageText(lastMessageElement);
       const messageId = generateMessageId(lastMessageElement);
 
-      // Skip if message is too short
-      if (!messageText || messageText.length < 10) {
-        console.log("📏 Message too short, skipping...");
+      if (!messageText || messageText.length < 5) {
+        // Reduced minimum length
         return;
       }
 
-      // Check if this is a new message or an update to existing one
       const isNewMessage = messageId !== state.lastCapturedMessageId;
-      const isSameMessageButUpdated = messageId === state.lastCapturedMessageId && 
-                                     messageText !== state.lastCapturedMessage;
-      
-      const currentLength = messageText.length;
-      const isGrowing = currentLength > state.lastMessageLength;
-      const isComplete = isMessageComplete(messageText);
+      const isSameMessageButUpdated =
+        messageId === state.lastCapturedMessageId &&
+        messageText !== state.lastCapturedMessage;
 
       console.log(`📊 Message Analysis:`, {
         id: messageId,
         isNew: isNewMessage,
         isUpdated: isSameMessageButUpdated,
-        isGrowing: isGrowing,
-        isComplete: isComplete,
-        length: currentLength,
+        length: messageText.length,
         prevLength: state.lastMessageLength,
-        unchangedCount: state.consecutiveUnchangedCount
       });
 
-      // Handle new message detection
+      // Handle new message detection - CAPTURE IMMEDIATELY
       if (isNewMessage) {
-        console.log("🆕 NEW MESSAGE DETECTED");
+        console.log("🆕 NEW MESSAGE DETECTED - Capturing immediately");
         state.lastCapturedMessageId = messageId;
         state.currentStreamingMessageId = messageId;
-        state.lastMessageLength = currentLength;
-        state.consecutiveUnchangedCount = 0;
+        state.lastMessageLength = messageText.length;
         state.isCurrentlyStreaming = true;
-        
-        // Send initial capture as streaming update
+
+        // CAPTURE IMMEDIATELY without waiting
         state.lastCapturedMessage = messageText;
-        safeSendToBackground({
-          action: "newChatMessage",
-          content: messageText,
-          role: "assistant",
-          timestamp: new Date().toISOString(),
-          url: window.location.href,
-          messageId: messageId,
-          isUpdate: false,
-        }, true); // true = streaming update
-        
+
+        safeSendToBackground(
+          {
+            action: "newChatMessage",
+            content: messageText,
+            htmlContent: messageHtml,
+            role: "assistant",
+            timestamp: new Date().toISOString(),
+            url: window.location.href,
+            messageId: messageId,
+            isUpdate: false,
+            shouldReplaceAllContent: true, // REPLACE immediately for new messages
+          },
+          false
+        ); // false = treat as final immediately
+
         safeHighlightMessage(lastMessageElement);
         return;
       }
 
-      // Handle streaming updates to existing message
+      // Handle streaming updates - CAPTURE EVERY CHANGE
       if (isSameMessageButUpdated && state.isCurrentlyStreaming) {
-        if (isGrowing) {
-          // Message is still growing - update it
-          console.log("📈 Message growing, updating...");
-          state.lastCapturedMessage = messageText;
-          state.lastMessageLength = currentLength;
-          state.consecutiveUnchangedCount = 0;
-          
-          safeSendToBackground({
+        console.log("📈 Message updated - Capturing immediately");
+        state.lastCapturedMessage = messageText;
+        state.lastMessageLength = messageText.length;
+
+        // CAPTURE EVERY UPDATE in real-time
+        safeSendToBackground(
+          {
             action: "newChatMessage",
             content: messageText,
+            htmlContent: messageHtml,
             role: "assistant",
             timestamp: new Date().toISOString(),
             url: window.location.href,
             messageId: messageId,
             isUpdate: true,
-          }, true); // true = streaming update
-        } else {
-          // Message length unchanged - increment counter
-          state.consecutiveUnchangedCount++;
-          console.log(`🔄 Message unchanged (${state.consecutiveUnchangedCount}/${state.MAX_UNCHANGED_CHECKS})`);
-          
-          // If unchanged for several checks and seems complete, finalize
-          if (state.consecutiveUnchangedCount >= state.MAX_UNCHANGED_CHECKS || isComplete) {
-            console.log("🏁 MESSAGE COMPLETE - Finalizing");
-            state.isCurrentlyStreaming = false;
-            state.consecutiveUnchangedCount = 0;
-            
-            // Send final version
-            safeSendToBackground({
-              action: "newChatMessage",
-              content: messageText,
-              role: "assistant",
-              timestamp: new Date().toISOString(),
-              url: window.location.href,
-              messageId: messageId,
-              isUpdate: true,
-            }, false); // false = final version
-            
-            state.lastCapturedMessage = messageText;
-          }
-        }
+            shouldReplaceAllContent: true, // ALWAYS replace for real-time updates
+          },
+          false
+        ); // false = treat every update as "final"
       }
-
-    } else {
-      console.log("👀 No assistant messages found yet...");
     }
   } catch (error) {
     console.log("⚠️ Capture error, continuing...", error);
   }
 }
 
-// Improved completion detection
-function isMessageComplete(text) {
-  if (text.length < 20) return false;
-
-  // Check for proper ending punctuation
-  const hasProperEnding = /[.!?…]\s*$/.test(text);
-  
-  // Check if it doesn't end with trailing thought indicators
-  const noTrailingThought = !/\.\.\.$|…$|\bbut\s*$|\bhowever\s*$|\band\s*$/i.test(text);
-  
-  // Check if the last sentence is reasonably complete
-  const sentences = text.split(/[.!?]/);
-  const lastSentence = sentences[sentences.length - 1]?.trim() || "";
-  const lastSentenceComplete = lastSentence.length > 5 && lastSentence.length < 100;
-
-  // Check for common ChatGPT completion patterns
-  const hasCompletionPatterns = 
-    /(best\s*of\s*luck|let\s*me\s*know|hope\s*this\s*helps|feel\s*free\s*to|any\s*other\s*questions)/i.test(text);
-
-  return (hasProperEnding && noTrailingThought) || hasCompletionPatterns || lastSentenceComplete;
-}
-
-// Generate a stable ID for each message
-function generateMessageId(messageElement) {
+// Extract rich text with formatting preserved
+function extractRichMessageText(messageElement) {
   try {
-    // Use the message's position in the conversation for stable ID
-    const allMessages = document.querySelectorAll('[data-message-author-role="assistant"]');
-    const index = Array.from(allMessages).indexOf(messageElement);
-    return `assistant-message-${index}`;
-  } catch (error) {
-    return `message-${Date.now()}`;
-  }
-}
+    let contentElement =
+      messageElement.querySelector('[data-message-author-role="assistant"]') ||
+      messageElement;
 
-// Message extraction (keep your existing function, it's good)
-function extractMessageText(messageElement) {
-  try {
-    let contentElement = messageElement.querySelector('[data-message-author-role="assistant"]') || messageElement;
+    // Find the main markdown content
+    const markdownElement =
+      contentElement.querySelector('.markdown, [class*="markdown"]') ||
+      contentElement;
 
-    // Look for the main content area
-    const possibleContentSelectors = [
-      ".markdown",
-      '[class*="markdown"]',
-      '[class*="Message"]',
-      '[class*="text"]',
-      "div > div > div",
-    ];
+    // Clone the element to work with
+    const clone = markdownElement.cloneNode(true);
 
-    for (const selector of possibleContentSelectors) {
-      const found = contentElement.querySelector(selector);
-      if (found && found.textContent.trim().length > 0) {
-        contentElement = found;
-        break;
-      }
-    }
-
-    const clone = contentElement.cloneNode(true);
-
-    // Remove unwanted elements
+    // Remove unwanted UI elements but keep formatting
     const unwantedSelectors = [
       "button",
       "svg",
@@ -256,6 +197,7 @@ function extractMessageText(messageElement) {
       ".flex.justify-center",
       "div:has(button)",
       '[class*="icon"]',
+      ".flex.items-center", // Remove action bars
     ];
 
     unwantedSelectors.forEach((selector) => {
@@ -266,15 +208,34 @@ function extractMessageText(messageElement) {
       }
     });
 
-    let text = clone.textContent || clone.innerText || "";
+    // Get clean HTML with formatting preserved
+    let cleanHtml = clone.innerHTML;
 
-    // Clean up whitespace but preserve paragraphs
-    text = text
+    // Clean up HTML but preserve formatting
+    cleanHtml = cleanHtml
+      .replace(/<div class="[^"]*flex[^"]*"[^>]*>.*?<\/div>/gs, "") // Remove flex containers
+      .replace(/<div[^>]*>\s*<\/div>/g, "") // Remove empty divs
+      .replace(/\s*class="[^"]*"/g, "") // Remove classes but keep tags
+      .replace(/\s*style="[^"]*"/g, "") // Remove inline styles
+      .replace(/\s*data-[^=]*="[^"]*"/g, "") // Remove data attributes
+      .replace(/<span>(.*?)<\/span>/g, "$1") // Remove unnecessary spans
+      .replace(/\n\s*\n\s*\n/g, "\n\n") // Clean up excessive newlines
+      .trim();
+
+    // Convert HTML to plain text while preserving structure
+    const tempDiv = document.createElement("div");
+    tempDiv.innerHTML = cleanHtml;
+
+    // Get plain text version
+    const plainText = tempDiv.textContent || tempDiv.innerText || "";
+
+    // Clean up plain text
+    const cleanText = plainText
       .replace(/\n\s*\n\s*\n/g, "\n\n")
       .replace(/[ \t]+/g, " ")
       .trim();
 
-    // Remove common UI text artifacts
+    // Remove common UI text artifacts from both HTML and text
     const artifactsToRemove = [
       "Copy code",
       "Regenerate response",
@@ -287,16 +248,82 @@ function extractMessageText(messageElement) {
       "Read aloud",
     ];
 
+    let finalText = cleanText;
+    let finalHtml = cleanHtml;
+
     artifactsToRemove.forEach((artifact) => {
-      text = text.replace(new RegExp(artifact, "gi"), "");
+      finalText = finalText.replace(new RegExp(artifact, "gi"), "");
+      finalHtml = finalHtml.replace(new RegExp(artifact, "gi"), "");
     });
 
-    text = text.replace(/\s+/g, " ").trim();
+    finalText = finalText.replace(/\s+/g, " ").trim();
+    finalHtml = finalHtml.replace(/\s+/g, " ").trim();
 
-    return text;
+    return {
+      text: finalText,
+      html: finalHtml,
+    };
   } catch (error) {
-    console.error("❌ Error extracting message text:", error);
-    return "";
+    console.error("❌ Error extracting rich message text:", error);
+    const fallbackText = messageElement.textContent || "";
+    return {
+      text: fallbackText,
+      html: fallbackText,
+    };
+  }
+}
+
+// Improved completion detection
+function isMessageComplete(text) {
+  if (text.length < 10) return false; // Very low minimum
+
+  // Don't wait for "completion" - capture everything in real-time
+  // Just basic checks to avoid capturing empty messages
+  const hasReasonableLength = text.length > 20;
+  const hasContent = text.trim().length > 0;
+
+  return hasContent && hasReasonableLength;
+}
+// function isMessageComplete(text) {
+//   if (text.length < 50) return false; // Increased minimum length
+
+//   // Check for proper ending punctuation
+//   const hasProperEnding = /[.!?]\s*$/.test(text);
+
+//   // Check if it doesn't end with incomplete patterns
+//   const noTrailingIncomplete =
+//     !/\.\.\.$|…$|\band\s*$|\bthe\s*$|\bto\s*$|\bfor\s*$/i.test(text);
+
+//   // Check for ChatGPT's typical completion phrases
+//   const hasCompletionPhrase =
+//     /(does that answer|let me know|hope that helps|any other questions|feel free to|best of luck|anything else\?)/i.test(
+//       text
+//     );
+
+//   // Check if last sentence is reasonable length
+//   const sentences = text.split(/[.!?]/);
+//   const lastSentence = sentences[sentences.length - 1]?.trim() || "";
+//   const lastSentenceReasonable =
+//     lastSentence.length > 10 && lastSentence.length < 150;
+
+//   return (
+//     (hasProperEnding && noTrailingIncomplete) ||
+//     hasCompletionPhrase ||
+//     lastSentenceReasonable
+//   );
+// }
+
+// Generate a stable ID for each message
+function generateMessageId(messageElement) {
+  try {
+    // Use the message's position in the conversation for stable ID
+    const allMessages = document.querySelectorAll(
+      '[data-message-author-role="assistant"]'
+    );
+    const index = Array.from(allMessages).indexOf(messageElement);
+    return `assistant-message-${index}`;
+  } catch (error) {
+    return `message-${Date.now()}`;
   }
 }
 
@@ -326,36 +353,19 @@ function setupSmartObserver() {
     if (!state.isExtensionActive) return;
 
     let shouldCheck = false;
-    let isLikelyStreaming = false;
 
     mutations.forEach((mutation) => {
-      if (mutation.type === "childList") {
-        mutation.addedNodes.forEach((node) => {
-          if (node.nodeType === Node.ELEMENT_NODE) {
-            if (node.querySelector && node.querySelector('[data-message-author-role="assistant"]')) {
-              shouldCheck = true;
-              isLikelyStreaming = true;
-            }
-          }
-        });
-      } else if (mutation.type === "characterData") {
-        // Text content changed - likely streaming
+      if (mutation.type === "childList" || mutation.type === "characterData") {
         shouldCheck = true;
-        isLikelyStreaming = true;
       }
     });
 
     if (shouldCheck) {
+      // IMMEDIATE capture - no delay
       if (state.streamingTimeout) {
         clearTimeout(state.streamingTimeout);
       }
-
-      // Immediate check for streaming, delayed for new messages
-      if (isLikelyStreaming && state.isCurrentlyStreaming) {
-        state.streamingTimeout = setTimeout(smartCaptureMessage, 300);
-      } else {
-        state.streamingTimeout = setTimeout(smartCaptureMessage, 1000);
-      }
+      state.streamingTimeout = setTimeout(smartCaptureMessage, 100); // Reduced to 100ms
     }
   });
 
@@ -365,11 +375,12 @@ function setupSmartObserver() {
       childList: true,
       subtree: true,
       characterData: true,
+      characterDataOldValue: true, // Track text changes
     });
-    console.log("👀 Smart observer active, watching for streaming messages...");
+    console.log("👀 REAL-TIME observer active - immediate capture");
   } catch (error) {
     console.log("⚠️ Observer setup failed, using fallback...", error);
-    state.checkInterval = setInterval(smartCaptureMessage, 2000);
+    state.checkInterval = setInterval(smartCaptureMessage, 500); // Increased frequency
   }
 }
 
@@ -395,7 +406,9 @@ function checkExtensionStatus() {
 
 function initializeSmartCapture() {
   console.log("🎯 Starting SMART ChatGPT message monitoring...");
-  console.log("📝 Will capture streaming messages and replace until complete");
+  console.log(
+    "📝 Will replace ALL previous content in Docs with latest message"
+  );
 
   checkExtensionStatus();
   setupSmartObserver();
@@ -435,16 +448,25 @@ window.chatGPTRecovery = function () {
 
 window.chatGPTTest = function () {
   console.log("🧪 Manual test triggered");
-  const assistantMessages = document.querySelectorAll('[data-message-author-role="assistant"]');
+  const assistantMessages = document.querySelectorAll(
+    '[data-message-author-role="assistant"]'
+  );
   console.log(`Found ${assistantMessages.length} assistant messages:`);
   assistantMessages.forEach((msg, index) => {
-    const text = extractMessageText(msg);
-    console.log(`${index + 1}. Length: ${text.length} chars, Complete: ${isMessageComplete(text)}`);
+    const { text, html } = extractRichMessageText(msg);
+    console.log(
+      `${index + 1}. Length: ${
+        text.length
+      } chars, Complete: ${isMessageComplete(text)}`
+    );
     console.log(`   Preview: ${text.substring(0, 100)}...`);
+    console.log(`   HTML Preview: ${html.substring(0, 100)}...`);
   });
   smartCaptureMessage();
 };
 
-console.log("✅ SMART ChatGPT monitoring active - will replace streaming messages until complete");
+console.log(
+  "✅ SMART ChatGPT monitoring active - will replace ALL Docs content with latest message"
+);
 console.log("💡 Use chatGPTRecovery() if capture stops");
 console.log("💡 Use chatGPTTest() to check messages");

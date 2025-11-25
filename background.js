@@ -1,5 +1,51 @@
 console.log("🟢 Background script loading...");
 
+function cleanHTMLForDocs(html) {
+  return (
+    html
+      // Preserve paragraphs with proper spacing
+      .replace(/<p>/gi, "\n")
+      .replace(/<\/p>/gi, "\n")
+
+      // Preserve line breaks
+      .replace(/<br\s*\/?>/gi, "\n")
+
+      // Preserve divs as newlines
+      .replace(/<div>/gi, "\n")
+      .replace(/<\/div>/gi, "\n")
+
+      // Preserve bold formatting
+      .replace(/<strong>(.*?)<\/strong>/gi, "*$1*")
+      .replace(/<b>(.*?)<\/b>/gi, "*$1*")
+
+      // Preserve italic formatting
+      .replace(/<em>(.*?)<\/em>/gi, "_$1_")
+      .replace(/<i>(.*?)<\/i>/gi, "_$1_")
+
+      // Preserve code formatting
+      .replace(/<code>(.*?)<\/code>/gi, "`$1`")
+      .replace(/<pre>(.*?)<\/pre>/gi, "\n```\n$1\n```\n")
+
+      // Handle lists properly
+      .replace(/<ul>/gi, "\n")
+      .replace(/<\/ul>/gi, "\n")
+      .replace(/<ol>/gi, "\n")
+      .replace(/<\/ol>/gi, "\n")
+      .replace(/<li>/gi, "• ")
+      .replace(/<\/li>/gi, "\n")
+
+      // Remove all other HTML tags
+      .replace(/<[^>]*>/g, "")
+
+      // Clean up whitespace
+      .replace(/\n\s+/g, "\n") // Remove spaces after newlines
+      .replace(/\s+\n/g, "\n") // Remove spaces before newlines
+      .replace(/\n\s*\n\s*\n/g, "\n\n") // Max 2 consecutive newlines
+      .replace(/^\s+|\s+$/g, "") // Trim
+      .replace(/\n{3,}/g, "\n\n")
+  ); // Replace 3+ newlines with 2
+}
+
 class BackgroundManager {
   constructor() {
     this.messageQueue = [];
@@ -201,10 +247,19 @@ class BackgroundManager {
   }
 
   async saveToGoogleDocs(messageData) {
+    // Add rapid update protection
+    const now = Date.now();
+    if (this.lastSaveTime && now - this.lastSaveTime < 500) {
+      // 500ms cooldown
+      console.log("⚡ Too rapid update, skipping...");
+      return;
+    }
+    this.lastSaveTime = now;
     try {
       console.log("📤 Saving to Google Docs:", {
         contentLength: messageData.content?.length,
-        isUpdate: messageData.isUpdate,
+        shouldReplaceAllContent: messageData.shouldReplaceAllContent,
+        isFinal: messageData.isFinal,
       });
 
       const token = await this.getAuthToken();
@@ -212,18 +267,45 @@ class BackgroundManager {
         throw new Error("Authentication required");
       }
 
-      // If this is an update, delete the last entry first
-      if (
-        messageData.isUpdate &&
-        messageData.messageId === this.lastMessageId
-      ) {
-        await this.deleteLastEntry(token);
+      // CRITICAL: Only clear document for FINAL complete messages
+      if (messageData.shouldReplaceAllContent && messageData.isFinal) {
+        await this.clearEntireDocument(token);
       }
 
-      // Format and insert the new/updated message
       const timestamp = new Date(messageData.timestamp).toLocaleString();
-      const roleDisplay = messageData.role === "user" ? "You" : "ChatGPT";
-      const formattedContent = `[${timestamp}] ${roleDisplay}: ${messageData.content}\n\n`;
+      const roleDisplay = "ChatGPT";
+
+      // Use plain text content for Google Docs (they handle formatting better)
+      const contentToInsert =
+        messageData.content ||
+        (messageData.htmlContent
+          ? this.extractPlainText(messageData.htmlContent)
+          : "");
+
+      const headerText = `[${timestamp}] ${roleDisplay}:\n\n`;
+      const fullText =
+        headerText +
+        contentToInsert +
+        (messageData.isFinal ? "\n\n---\n\n" : "\n\n");
+
+      const requests = [
+        {
+          insertText: {
+            location: { index: 1 },
+            text: fullText,
+          },
+        },
+      ];
+
+      // If we have HTML content, try to apply basic formatting
+      if (messageData.htmlContent && messageData.isFinal) {
+        this.addFormattingRequests(
+          requests,
+          headerText.length,
+          contentToInsert,
+          messageData.htmlContent
+        );
+      }
 
       const response = await fetch(
         `https://docs.googleapis.com/v1/documents/${this.docId}:batchUpdate`,
@@ -233,16 +315,7 @@ class BackgroundManager {
             Authorization: `Bearer ${token}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({
-            requests: [
-              {
-                insertText: {
-                  location: { index: 1 },
-                  text: formattedContent,
-                },
-              },
-            ],
-          }),
+          body: JSON.stringify({ requests }),
         }
       );
 
@@ -254,26 +327,128 @@ class BackgroundManager {
         throw new Error(`Google Docs API error: ${response.status}`);
       }
 
-      // Store the message ID for future updates
-      this.lastMessageId = messageData.messageId;
-
       console.log("✅ Successfully saved to Google Docs");
-      if (messageData.isUpdate) {
-        this.showNotification("Message updated in Google Docs!", "success");
-      } else {
-        this.showNotification("Message saved to Google Docs!", "success");
-      }
     } catch (error) {
       console.error("❌ Error saving to Google Docs:", error);
-      this.showNotification(
-        "Failed to save to Google Docs: " + error.message,
-        "error"
-      );
-
-      // Requeue with delay
       setTimeout(() => {
         this.messageQueue.unshift(messageData);
       }, 10000);
+    }
+  }
+
+  // Add these helper methods to the BackgroundManager class:
+  extractPlainText(html) {
+    // Simple HTML to plain text converter
+    return html
+      .replace(/<p>/gi, "\n")
+      .replace(/<\/p>/gi, "\n")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<li>/gi, "\n• ")
+      .replace(/<\/li>/gi, "")
+      .replace(/<strong>(.*?)<\/strong>/gi, "$1") // Remove strong tags for now
+      .replace(/<b>(.*?)<\/b>/gi, "$1")
+      .replace(/<em>(.*?)<\/em>/gi, "$1")
+      .replace(/<i>(.*?)<\/i>/gi, "$1")
+      .replace(/<code>(.*?)<\/code>/gi, "$1")
+      .replace(/<[^>]*>/g, "")
+      .replace(/\n\s*\n/g, "\n\n")
+      .trim();
+  }
+
+  addFormattingRequests(requests, headerLength, content, html) {
+    // Simple bold formatting detection
+    const boldRegex = /<strong>(.*?)<\/strong>|<b>(.*?)<\/b>/gi;
+    let match;
+
+    while ((match = boldRegex.exec(html)) !== null) {
+      const boldText = match[1] || match[2];
+      const startIndex = content.indexOf(boldText);
+
+      if (startIndex !== -1) {
+        requests.push({
+          updateTextStyle: {
+            range: {
+              startIndex: headerLength + startIndex + 1,
+              endIndex: headerLength + startIndex + boldText.length + 1,
+            },
+            textStyle: {
+              bold: true,
+            },
+            fields: "bold",
+          },
+        });
+      }
+    }
+  }
+
+  // NEW: Clear entire document content
+  async clearEntireDocument(token) {
+    try {
+      console.log("🗑️ Clearing entire document content...");
+
+      // Get document structure first
+      const getResponse = await fetch(
+        `https://docs.googleapis.com/v1/documents/${this.docId}`,
+        {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+        }
+      );
+
+      if (!getResponse.ok) {
+        throw new Error("Failed to get document for clearing");
+      }
+
+      const doc = await getResponse.json();
+
+      // Find the end index of the document body (excluding header)
+      let endIndex = 1; // Start after document header
+
+      if (doc.body && doc.body.content && doc.body.content.length > 0) {
+        const lastElement = doc.body.content[doc.body.content.length - 1];
+        endIndex = lastElement.endIndex;
+      }
+
+      // Only clear if there's actual content
+      if (endIndex > 1) {
+        const clearResponse = await fetch(
+          `https://docs.googleapis.com/v1/documents/${this.docId}:batchUpdate`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              requests: [
+                {
+                  deleteContentRange: {
+                    range: {
+                      startIndex: 1,
+                      endIndex: endIndex,
+                    },
+                  },
+                },
+              ],
+            }),
+          }
+        );
+
+        if (clearResponse.ok) {
+          console.log("✅ Entire document cleared successfully");
+        } else {
+          console.error(
+            "⚠️ Could not clear document:",
+            await clearResponse.text()
+          );
+        }
+      }
+    } catch (error) {
+      console.error("⚠️ Error clearing document:", error);
+      // Non-critical error, continue anyway
     }
   }
 
